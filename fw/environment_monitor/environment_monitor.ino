@@ -6,8 +6,7 @@
 #include <sys/time.h>
 #include <Wire.h>
 #include <Adafruit_SHT4x.h>
-#include <Fonts/FreeSansBold24pt7b.h>
-#include <Fonts/FreeSansBold18pt7b.h>
+#include <Fonts/FreeMonoBold12pt7b.h>
 
 // ── Pins ────────────────────────────────cd ──────────────────────────
 #define PIN_SDA  5
@@ -285,17 +284,48 @@ static void applyPendingTime() {
 }
 
 // ── Display ───────────────────────────────────────────────────────
-// Portrait layout (240×320), black background:
-//   y= 18–34  °C/% labels          (built-in textSize 2)
-//   y= 97–132 temperature          (FreeSansBold24pt7b, baseline 130, left)
-//   y= 97–132 humidity             (FreeSansBold24pt7b, baseline 130, right-aligned)
+// Portrait layout (240×320), black background.
+// FreeMonoBold12pt7b @ textSize 2: 28px po znaku, znamenke od baseline-28 do baseline+1.
+// GFX font NE crta pozadinu → svaka regija se prvo briše fillRect-om.
+//   y= 17–46  temperature + °C     (FreeMonoBold12pt7b x2, baseline 45, left)
+//   y= 77–106 humidity + %         (FreeMonoBold12pt7b x2, baseline 105, left)
 //   y=135–154 triangle marker      (20px tall)
-//   y=156–182 comfort bar
+//   y=156–189 comfort bar          (labels FreeMonoBold12pt7b x1, baseline 180)
 //   y=194     separator
-//   y=214–240 clock                (FreeSansBold18pt7b, baseline 238, centered)
+//   y=210–239 clock                (FreeMonoBold12pt7b x2, baseline 238, centered)
 //   y=222–238 AM/PM                (built-in textSize 2)
 //   y=256–280 date                 (built-in textSize 3, centered)
 //   y=295–311 status line          (built-in textSize 2)
+
+// Comfort bar: segmenti fiksne širine (da natpisi stanu), marker se
+// interpolira unutar segmenta → granice ostaju na RH_DRY_MAX / RH_WET_MIN.
+#define RH_DRY_MAX   30.0f
+#define RH_WET_MIN   60.0f
+#define BAR_Y        156
+#define BAR_H        34
+#define BAR_DRY_W    64
+#define BAR_COMF_W   110
+#define BAR_WET_W    (240 - BAR_DRY_W - BAR_COMF_W)
+
+static int16_t rhToX(float rh) {
+    float x;
+    if (rh < RH_DRY_MAX)
+        x = rh / RH_DRY_MAX * BAR_DRY_W;
+    else if (rh < RH_WET_MIN)
+        x = BAR_DRY_W + (rh - RH_DRY_MAX) / (RH_WET_MIN - RH_DRY_MAX) * BAR_COMF_W;
+    else
+        x = BAR_DRY_W + BAR_COMF_W + (rh - RH_WET_MIN) / (100.0f - RH_WET_MIN) * BAR_WET_W;
+    return constrain((int16_t)x, 6, 234);
+}
+
+// Natpis centriran unutar segmenta (GFX font, textSize 1)
+static void barLabel(const char* s, int16_t x0, int16_t w) {
+    int16_t x1, y1; uint16_t tw, th;
+    tft.getTextBounds(s, 0, 0, &x1, &y1, &tw, &th);
+    tft.setCursor(x0 + (w - (int16_t)tw) / 2 - x1, BAR_Y + 24);
+    tft.print(s);
+}
+
 static void drawMain() {
     struct tm t;
     bool timeOk = timeValid();
@@ -305,28 +335,27 @@ static void drawMain() {
     static bool frameDrawn = false;
     if (!frameDrawn) {
         tft.fillScreen(ILI9341_BLACK);
-        tft.drawCircle(5, 21, 3, ILI9341_WHITE);
-        tft.setTextSize(2); tft.setTextColor(ILI9341_WHITE, ILI9341_BLACK);
-        tft.setCursor(11, 18); tft.print("C");
-        tft.setCursor(222, 18); tft.print("%");
+        
+        tft.setFont(&FreeMonoBold12pt7b);
+        tft.setTextSize(2); tft.setTextColor(ILI9341_WHITE);
+        tft.drawCircle(128, 20, 3, ILI9341_WHITE);
+        tft.setCursor(132, 45); tft.print("C");
+        tft.setCursor(92, 105); tft.print("%");
         tft.drawFastHLine(0, 194, 240, ILI9341_DARKGREY);
-        const int16_t BY = 156, BH = 26;
-        const int16_t dryW = 72, compW = 72, wetW = 96;
-        tft.fillRect(0,              BY, dryW,  BH, COLOR_DRY);
-        tft.fillRect(dryW,           BY, compW, BH, COLOR_COMFORT);
-        tft.fillRect(dryW + compW,   BY, wetW,  BH, COLOR_WET);
+
+        tft.fillRect(0,                       BAR_Y, BAR_DRY_W,  BAR_H, COLOR_DRY);
+        tft.fillRect(BAR_DRY_W,               BAR_Y, BAR_COMF_W, BAR_H, COLOR_COMFORT);
+        tft.fillRect(BAR_DRY_W + BAR_COMF_W,  BAR_Y, BAR_WET_W,  BAR_H, COLOR_WET);
         tft.setTextSize(1);
-        tft.setTextColor(ILI9341_WHITE, COLOR_DRY);
-        tft.setCursor(dryW / 2 - 9,                BY + 9); tft.print("DRY");
-        tft.setTextColor(ILI9341_WHITE, COLOR_COMFORT);
-        tft.setCursor(dryW + compW / 2 - 21,       BY + 9); tft.print("COMFORT");
-        tft.setTextColor(ILI9341_WHITE, COLOR_WET);
-        tft.setCursor(dryW + compW + wetW / 2 - 9, BY + 9); tft.print("WET");
+        barLabel("DRY",     0,                      BAR_DRY_W);
+        barLabel("COMFORT", BAR_DRY_W,              BAR_COMF_W);
+        barLabel("WET",     BAR_DRY_W + BAR_COMF_W, BAR_WET_W);
+        tft.setFont(NULL);
+
         frameDrawn = true;
     }
 
-    // ── Temperature (FreeSansBold24pt7b, left, baseline y=130) ────
-    // yOffset=-33 → char top at y=97, bottom at y=131
+    // ── Temperature (FreeMonoBold12pt7b x2, left, baseline y=45) ─
     static float lastTemp = NAN;
     bool tempChanged = (isnan(tempC) != isnan(lastTemp)) ||
                        (!isnan(tempC) && fabsf(tempC - lastTemp) >= 0.05f);
@@ -335,15 +364,16 @@ static void drawMain() {
         char buf[8];
         if (isnan(tempC)) strcpy(buf, "--.-");
         else              snprintf(buf, sizeof(buf), "%.1f", tempC);
-        tft.fillRect(0, 93, 150, 44, ILI9341_BLACK);
-        tft.setFont(&FreeSansBold24pt7b);
+        tft.fillRect(0, 14, 122, 36, ILI9341_BLACK);   // do x=121, °C počinje na 125
+        tft.setFont(&FreeMonoBold12pt7b);
+        tft.setTextSize(2);
         tft.setTextColor(ILI9341_WHITE);
-        tft.setCursor(4, 130);
+        tft.setCursor(4, 45);
         tft.print(buf);
         tft.setFont(NULL);
     }
 
-    // ── Humidity (FreeSansBold24pt7b, right-aligned, baseline y=130)
+    // ── Humidity (FreeMonoBold12pt7b x2, left, baseline y=105) ───
     static float lastRh = NAN;
     bool rhChanged = (isnan(rhPct) != isnan(lastRh)) ||
                      (!isnan(rhPct) && fabsf(rhPct - lastRh) >= 0.05f);
@@ -352,18 +382,17 @@ static void drawMain() {
         char buf[5];
         if (isnan(rhPct)) strcpy(buf, "--");
         else              snprintf(buf, sizeof(buf), "%.0f", rhPct);
-        tft.fillRect(150, 93, 90, 44, ILI9341_BLACK);
-        tft.setFont(&FreeSansBold24pt7b);
-        int16_t x1, y1; uint16_t w, h;
-        tft.getTextBounds(buf, 0, 130, &x1, &y1, &w, &h);
+        tft.fillRect(0, 74, 90, 36, ILI9341_BLACK);    // "100" = 84px, % na x=92
+        tft.setFont(&FreeMonoBold12pt7b);
+        tft.setTextSize(2);
         tft.setTextColor(ILI9341_WHITE);
-        tft.setCursor(234 - (int16_t)w, 130);
+        tft.setCursor(4, 105);
         tft.print(buf);
         tft.setFont(NULL);
     }
 
     // ── Humidity marker (triangle above bar, redrawn on rh change) ─
-    // Marker zone: y=135–154 (safe gap after char bottom y=131)
+    // Marker zone: y=135–154
     static float lastRhBar = NAN;
     bool markerChanged = (isnan(rhPct) != isnan(lastRhBar)) ||
                          (!isnan(rhPct) && fabsf(rhPct - lastRhBar) >= 0.5f);
@@ -371,13 +400,13 @@ static void drawMain() {
         lastRhBar = rhPct;
         tft.fillRect(0, 135, 240, 20, ILI9341_BLACK);
         if (!isnan(rhPct)) {
-            int16_t mx = constrain((int16_t)(rhPct / 100.0f * 236.0f + 2.0f), 6, 234);
+            int16_t mx = rhToX(rhPct);
             tft.fillTriangle(mx - 6, 135, mx + 6, 135, mx, 154, ILI9341_WHITE);
         }
     }
 
-    // ── Clock (FreeSansBold18pt7b, centered, baseline y=238) ───────
-    // yOffset=-24 → char top at y=214, bottom at y=239
+    // ── Clock (FreeMonoBold12pt7b x2, centered, baseline y=238) ──
+    // znamenke od y=210 do y=239
     // -1 = još ništa nacrtano, -2 = prikazano "--:--"
     static int8_t lastMin = -1, lastHour = -1;
     if (timeOk && (t.tm_min != lastMin || t.tm_hour != lastHour)) {
@@ -385,7 +414,8 @@ static void drawMain() {
         int h12 = t.tm_hour % 12; if (h12 == 0) h12 = 12;
         char tbuf[6];
         snprintf(tbuf, sizeof(tbuf), "%02d:%02d", h12, t.tm_min);
-        tft.setFont(&FreeSansBold18pt7b);
+        tft.setFont(&FreeMonoBold12pt7b);
+        tft.setTextSize(2);
         int16_t x1, y1; uint16_t cw, ch;
         tft.getTextBounds(tbuf, 0, 238, &x1, &y1, &cw, &ch);
         // Centre AM/PM (24px) + gap (8px) + clock as one unit
@@ -393,20 +423,21 @@ static void drawMain() {
         int16_t sx = (240 - totalW) / 2;
         if (sx < 0) sx = 0;
         tft.setFont(NULL);
-        tft.fillRect(0, 206, 240, 38, ILI9341_BLACK);
+        tft.fillRect(0, 200, 240, 44, ILI9341_BLACK);
         tft.setTextSize(2); tft.setTextColor(ILI9341_DARKGREY, ILI9341_BLACK);
         tft.setCursor(sx, 222); tft.print(t.tm_hour < 12 ? "AM" : "PM");
-        tft.setFont(&FreeSansBold18pt7b);
+        tft.setFont(&FreeMonoBold12pt7b);
         tft.setTextColor(ILI9341_WHITE);
         tft.setCursor(sx + 32, 238);
         tft.print(tbuf);
         tft.setFont(NULL);
     } else if (!timeOk && lastMin != -2) {
         lastMin = -2; lastHour = -1;
-        tft.setFont(&FreeSansBold18pt7b);
+        tft.setFont(&FreeMonoBold12pt7b);
+        tft.setTextSize(2);
         int16_t x1, y1; uint16_t w, h;
         tft.getTextBounds("--:--", 0, 238, &x1, &y1, &w, &h);
-        tft.fillRect(0, 206, 240, 38, ILI9341_BLACK);
+        tft.fillRect(0, 200, 240, 44, ILI9341_BLACK);
         tft.setTextColor(ILI9341_DARKGREY);
         tft.setCursor((240 - (int16_t)w) / 2, 238);
         tft.print("--:--");
